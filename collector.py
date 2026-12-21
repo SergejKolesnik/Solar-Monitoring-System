@@ -1083,9 +1083,9 @@ def read_facts_from_email(days=30):
 
         for folder in get_email_folders():
             try:
-                status, _ = mail.select(folder)
+                status, _ = mail.select(folder, readonly=True)
                 if status != 'OK' and not (folder.startswith('"') and folder.endswith('"')):
-                    status, _ = mail.select(f'"{folder}"')
+                    status, _ = mail.select(f'"{folder}"', readonly=True)
 
                 if status != 'OK':
                     continue
@@ -1112,7 +1112,7 @@ def read_facts_from_email(days=30):
 
         for num in reversed(ids):
             try:
-                _, msg_data = mail.fetch(num, "(RFC822)")
+                _, msg_data = mail.fetch(num, "(BODY.PEEK[])")
 
                 if not msg_data or not msg_data[0]:
                     continue
@@ -1317,6 +1317,59 @@ def update_weather(df, now, capacity_mw, spreadsheet):
     return df
 
 
+def recover_reports(df, spreadsheet, sheet, capacity, now, mode):
+    """Audit complete local days and fill only missing measurements."""
+    if df.empty or df["Time"].duplicated().any():
+        raise ValueError("Expected nonempty hourly history with unique timestamps")
+    reports = read_facts_from_email(days=60)
+    if not reports:
+        raise EmailFactSourceError("No reports for recovery")
+    incoming = pd.DataFrame(reports)
+    incoming = incoming[valid_measurement_mask(incoming, now=now, default_capacity_mw=capacity)]
+    source = incoming.groupby("Time")["Fact_MW"].max().sort_index()
+    end = pd.Timestamp(now).normalize()
+    source = source[(source.index >= end - pd.Timedelta(days=59)) & (source.index < end)]
+    if source.empty:
+        raise EmailFactSourceError("No completed report days")
+    existing = df.set_index("Time")["Fact_MW"]
+    prior = existing.reindex(source.index)
+    missing = prior.isna() | ((prior == 0) & (source > 0))
+    conflicts = (prior > 0) & (prior.round(3) != source.round(3))
+    print(f"Recovery: latest existing positive={existing[existing > 0].index.max()}, "
+          f"source={source.index.min()}..{source.index.max()}, hours={len(source)}, "
+          f"fill={missing.sum()}, positive additions={(missing & (source > 0)).sum()}, "
+          f"preserved conflicts={conflicts.sum()}")
+    counts = source.resample("D").count().reindex(
+        pd.date_range(source.index.min().normalize(), end - pd.Timedelta(days=1)), fill_value=0)
+    hours = pd.date_range(counts.index.min(), end, freq="h", inclusive="left")
+    gaps = hours.difference(source.index)
+    daylight = gaps[(gaps.hour >= 8) & (gaps.hour <= 15)]
+    print("Missing 08-15:", len(daylight), daylight[:40].strftime("%m-%d %H").tolist())
+    print("Missing by hour:", gaps.hour.value_counts().sort_index().to_dict())
+    print("Days with reports:", int((counts > 0).sum()), "/", len(counts))
+    print("First/last positive additions:", source[missing & (source > 0)].index.min(),
+          source[missing & (source > 0)].index.max())
+    print("Zero days:", [str(d.date()) for d, v in source.resample("D").sum().items() if v == 0])
+    if mode == "audit":
+        return
+    if missing.any():
+        additions = source[missing].reset_index().to_dict("records")
+        merged = update_facts(df, additions, capacity_mw=capacity, now=now)
+        save_df_to_sheet(spreadsheet, sheet, calculate_errors(merged, now=now))
+    saved = load_df_from_sheet(sheet)
+    actual = saved.set_index("Time")["Fact_MW"]
+    expected = existing.combine_first(source)
+    expected.loc[source.index[missing]] = source[missing]
+    if not actual.reindex(expected.index).round(3).eq(expected.round(3)).all():
+        raise RuntimeError("Recovery readback mismatch")
+    print(f"Verified {len(expected)} hourly measurements, latest positive={actual[actual > 0].index.max()}")
+    config = _supabase_config()
+    if config:
+        url, key = config
+        count = _sync_measurements_to_supabase(url, key, saved, source.index.min())
+        print(f"Shadow measurements: {count}")
+
+
 def main():
     now = datetime.now()
     fact_now = kyiv_now_naive()
@@ -1332,6 +1385,12 @@ def main():
     print(f"Завантажено: {len(df)} рядків")
 
     # Читаємо факти з пошти
+    mode = os.getenv("RECOVERY_MODE") or "normal"
+    if mode not in ("normal", "audit", "restore"):
+        raise ValueError("Unknown recovery mode")
+    if mode != "normal":
+        recover_reports(df, spreadsheet, sheet, capacity_mw, fact_now, mode)
+        return
     facts = read_facts_from_email(days=30)
     df = update_facts(df, facts, capacity_mw=capacity_mw, now=fact_now)
 
