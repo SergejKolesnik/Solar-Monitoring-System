@@ -1341,7 +1341,14 @@ def recover_reports(df, spreadsheet, sheet, capacity, now, mode):
           f"preserved conflicts={conflicts.sum()}")
     counts = source.resample("D").count().reindex(
         pd.date_range(source.index.min().normalize(), end - pd.Timedelta(days=1)), fill_value=0)
-    print("Incomplete days:", [(str(d.date()), int(n)) for d, n in counts.items() if n != 24])
+    hours = pd.date_range(counts.index.min(), end, freq="h", inclusive="left")
+    gaps = hours.difference(source.index)
+    daylight = gaps[(gaps.hour >= 8) & (gaps.hour <= 15)]
+    print("Missing 08-15:", len(daylight), daylight[:40].strftime("%m-%d %H").tolist())
+    print("Missing by hour:", gaps.hour.value_counts().sort_index().to_dict())
+    print("Days with reports:", int((counts > 0).sum()), "/", len(counts))
+    print("First/last positive additions:", source[missing & (source > 0)].index.min(),
+          source[missing & (source > 0)].index.max())
     print("Zero days:", [str(d.date()) for d, v in source.resample("D").sum().items() if v == 0])
     if mode == "audit":
         return
