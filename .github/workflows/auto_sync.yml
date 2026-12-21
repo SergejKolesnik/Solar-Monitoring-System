@@ -1,6 +1,12 @@
 name: SkyGrid Auto Sync
 on:
   workflow_dispatch:
+    inputs:
+      recovery:
+        description: Check or restore 60 days of FusionSolar reports
+        type: choice
+        options: [normal, audit, restore]
+        default: normal
   schedule:
     - cron: '0 */3 * * *'
     - cron: '20,50 3-6 * * *'
@@ -20,11 +26,12 @@ jobs:
       - name: Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.9'
+          python-version: '3.12'
       - name: Install
-        run: pip install pandas requests openpyxl gspread google-auth scikit-learn
+        run: pip install 'pandas<3' requests openpyxl gspread google-auth scikit-learn
       - name: Run
         env:
+          RECOVERY_MODE: ${{ inputs.recovery }}
           WEATHER_API_KEY: ${{ secrets.WEATHER_API_KEY }}
           EMAIL_USER: ${{ secrets.EMAIL_USER }}
           EMAIL_PASS: ${{ secrets.EMAIL_PASS }}
