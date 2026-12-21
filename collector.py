@@ -1319,6 +1319,8 @@ def update_weather(df, now, capacity_mw, spreadsheet):
 
 def recover_reports(df, spreadsheet, sheet, capacity, now, mode):
     """Audit complete local days and fill only missing measurements."""
+    if df.empty or df["Time"].duplicated().any():
+        raise ValueError("Expected nonempty hourly history with unique timestamps")
     reports = read_facts_from_email(days=60)
     if not reports:
         raise EmailFactSourceError("No reports for recovery")
@@ -1354,8 +1356,9 @@ def recover_reports(df, spreadsheet, sheet, capacity, now, mode):
     if not actual.reindex(expected.index).round(3).eq(expected.round(3)).all():
         raise RuntimeError("Recovery readback mismatch")
     print(f"Verified {len(expected)} hourly measurements, latest positive={actual[actual > 0].index.max()}")
-    url, key = _supabase_config()
-    if url and key:
+    config = _supabase_config()
+    if config:
+        url, key = config
         count = _sync_measurements_to_supabase(url, key, saved, source.index.min())
         print(f"Shadow measurements: {count}")
 
